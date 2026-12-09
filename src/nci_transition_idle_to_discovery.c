@@ -292,15 +292,20 @@ nci_transition_idle_to_discovery_discover(
     };
 
     /*
-     * RW Modes: Poll A/B/F/V
+     * RW Modes: Poll A/B/F/V (passive: tags are passive, the active
+     *           modes are for NFC-DEP only)
      * Peer Modes: Poll/Listen A/F
      * CE Modes: Listen A/B
+     *
+     * Some controllers reject a discovery with active modes: NXP SN220
+     * answers RF_DISCOVER_CMD with STATUS_REJECTED as soon as it holds
+     * NFC_A_ACTIVE_POLL_MODE, and then reads no tags at all.
      */
 
     if (sm->op_mode & NFC_OP_MODE_RW) {
-        techs |= NCI_TECH_A_POLL |
+        techs |= NCI_TECH_A_POLL_PASSIVE |
             NCI_TECH_B_POLL |
-            NCI_TECH_F_POLL |
+            NCI_TECH_F_POLL_PASSIVE |
             NCI_TECH_V_POLL;
     }
 
