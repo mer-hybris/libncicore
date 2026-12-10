@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2026 Jolla Mobile Ltd
  * Copyright (C) 2019-2026 Slava Monich <slava@monich.com>
  * Copyright (C) 2019-2020 Jolla Ltd.
  *
@@ -63,6 +64,16 @@ G_DEFINE_ABSTRACT_TYPE(NciTransition, nci_transition, G_TYPE_OBJECT)
  *==========================================================================*/
 
 static
+const char*
+nfc_transition_name(
+    NciTransition* self)
+{
+    NciTransitionClass* klass = GET_THIS_CLASS(self);
+
+    return klass->name ? klass->name : G_OBJECT_CLASS_NAME(klass);
+}
+
+static
 gboolean
 nci_transition_timeout(
     gpointer transition)
@@ -71,7 +82,7 @@ nci_transition_timeout(
     NciTransitionPriv* priv = self->priv;
 
     priv->timeout_id = 0;
-    GWARN("Transition to %s timed out", self->dest->name);
+    GWARN("%s transition timed out", nfc_transition_name(self));
     nci_sm_error(priv->sm);
     return G_SOURCE_REMOVE;
 }
@@ -153,6 +164,26 @@ nci_transition_start(
     NciTransition* self)
 {
     return G_LIKELY(self) && GET_THIS_CLASS(self)->start(self);
+}
+
+void
+nci_transition_pause(
+    NciTransition* self)
+{
+    if (G_LIKELY(self) && !self->paused) {
+        self->paused = TRUE;
+        GDEBUG("%s transition paused", nfc_transition_name(self));
+    }
+}
+
+void
+nci_transition_resume(
+    NciTransition* self)
+{
+    if (G_LIKELY(self) && self->paused) {
+        /* It's expected that the resume() method clears the paused flag */
+        GET_THIS_CLASS(self)->resume(self);
+    }
 }
 
 void
@@ -267,6 +298,15 @@ nci_transition_default_start(
 
 static
 void
+nci_transition_default_resume(
+    NciTransition* self)
+{
+    self->paused = FALSE;
+    GDEBUG("%s transition resumed", nfc_transition_name(self));
+}
+
+static
+void
 nci_transition_default_finished(
     NciTransition* self)
 {
@@ -292,7 +332,8 @@ nci_transition_default_handle_ntf(
         }
         break;
     }
-    GDEBUG("Notification 0x%02x/0x%02x is ignored in transition", gid, oid);
+    GDEBUG("Notification 0x%02x/0x%02x is ignored during %s transition",
+        gid, oid, nfc_transition_name(self));
 }
 
 /*==========================================================================*
@@ -329,6 +370,7 @@ nci_transition_class_init(
 {
     g_type_class_add_private(klass, sizeof(NciTransitionPriv));
     klass->start = nci_transition_default_start;
+    klass->resume = nci_transition_default_resume;
     klass->finished = nci_transition_default_finished;
     klass->handle_ntf = nci_transition_default_handle_ntf;
     G_OBJECT_CLASS(klass)->finalize = nci_transition_finalize;

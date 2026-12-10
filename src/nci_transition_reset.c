@@ -89,6 +89,13 @@ G_DEFINE_TYPE(NciTransitionReset, nci_transition_reset, NCI_TYPE_TRANSITION)
  *            |                     |
  *            v                     v
  *          +-------------------------+
+ *          |     coreInitialized()   |
+ *          +-------------------------+
+ *                       |
+ *                    [resume]
+ *                       |
+ *                       v
+ *          +-------------------------+
  *          |      SET_CONFIG_CMD     |
  *          +-------------------------+
  *                       |
@@ -246,6 +253,19 @@ nci_transition_reset_set_config(
 
 static
 void
+nci_transition_reset_init_done(
+    NciTransition* self)
+{
+    nci_sm_initialized(nci_transition_sm(self));
+
+    /* coreInitialized() hook could pause this transition */
+    if (!self->paused) {
+        nci_transition_reset_set_config(self);
+    }
+}
+
+static
+void
 nci_transition_reset_init_v1_rsp(
     NCI_REQUEST_STATUS status,
     const GUtilData* payload,
@@ -329,7 +349,7 @@ nci_transition_reset_init_v1_rsp(
             nci_sar_set_max_logical_connections(sar, max_logical_conns);
             nci_sar_set_max_control_payload_size(sar, max_control_payload);
             nci_sar_set_max_data_payload_size(sar, 0 /* Reset to default */);
-            nci_transition_reset_set_config(self);
+            nci_transition_reset_init_done(self);
             return;
         }
         GWARN("CORE_INIT (v1) failed (or is incomprehensible)");
@@ -437,7 +457,7 @@ nci_transition_reset_init_v2_rsp(
             nci_sar_set_max_logical_connections(sar, max_logical_conns);
             nci_sar_set_max_control_payload_size(sar, max_control_payload);
             nci_sar_set_max_data_payload_size(sar, 0 /* Reset to default */);
-            nci_transition_reset_set_config(self);
+            nci_transition_reset_init_done(self);
             return;
         }
         GWARN("CORE_INIT (v2) failed (or is incomprehensible)");
@@ -638,6 +658,16 @@ nci_transition_reset_start(
     return FALSE;
 }
 
+static
+void
+nci_transition_reset_resume(
+    NciTransition* self)
+{
+    /* We can only be paused right before sending SET_CONFIG_CMD */
+    PARENT_CLASS_CALL(resume)(self);
+    nci_transition_reset_set_config(self);
+}
+
 /*==========================================================================*
  * Internals
  *==========================================================================*/
@@ -654,7 +684,9 @@ void
 nci_transition_reset_class_init(
     NciTransitionResetClass* klass)
 {
+    klass->name = "Reset";
     klass->start = nci_transition_reset_start;
+    klass->resume = nci_transition_reset_resume;
     klass->handle_ntf = nci_transition_reset_handle_ntf;
 }
 

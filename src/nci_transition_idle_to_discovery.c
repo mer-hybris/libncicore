@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2026 Jolla Mobile Ltd
  * Copyright (C) 2019-2026 Slava Monich <slava@monich.com>
  * Copyright (C) 2019-2020 Jolla Ltd.
  *
@@ -111,6 +112,12 @@
  *  | RF_SET_LISTEN_MODE_ROUTING |   +---------------------+             |
  *  |        (default)           |-->| RF_DISCOVER_MAP_CMD |<------------/
  *  +----------------------------+   +---------------------+
+ *                                            |
+ *                                     +---------------+
+ *                                     | prediscover() |
+ *                                     +---------------+
+ *                                            |
+ *                                         [resume]
  *                                            |
  *                                            v
  *                                    +-----------------+
@@ -378,7 +385,11 @@ nci_transition_idle_to_discover_map_rsp(
          */
         if (len > 0 && pkt[0] == NCI_STATUS_OK) {
             GDEBUG("%c RF_DISCOVER_MAP_RSP ok", DIR_IN);
-            nci_transition_idle_to_discovery_discover(self);
+            nci_sm_prediscover(nci_transition_sm(self));
+            /* prediscover() hook could pause this transition */
+            if (!self->paused) {
+                nci_transition_idle_to_discovery_discover(self);
+            }
         } else {
             if (len > 0) {
                 GWARN("%c RF_DISCOVER_MAP_RSP error %u", DIR_IN, pkt[0]);
@@ -1462,6 +1473,16 @@ nci_transition_idle_to_discovery_start(
     return FALSE;
 }
 
+static
+void
+nci_transition_idle_to_discovery_resume(
+    NciTransition* self)
+{
+    /* We can only be paused right before sending RF_DISCOVER_CMD */
+    PARENT_CLASS_CALL(resume)(self);
+    nci_transition_idle_to_discovery_discover(self);
+}
+
 /*==========================================================================*
  * Internals
  *==========================================================================*/
@@ -1478,7 +1499,9 @@ void
 nci_transition_idle_to_discovery_class_init(
     NciTransitionIdleToDiscoveryClass* klass)
 {
+    klass->name = "IdleToDiscovery";
     klass->start = nci_transition_idle_to_discovery_start;
+    klass->resume = nci_transition_idle_to_discovery_resume;
 }
 
 /*

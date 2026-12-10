@@ -48,6 +48,7 @@ G_BEGIN_DECLS
 /* Types */
 
 typedef struct nci_core NciCore;
+typedef struct nci_core_pause NciCorePause;
 typedef struct nci_hal_client NciHalClient;
 typedef struct nci_hal_io NciHalIo;
 

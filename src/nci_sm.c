@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2026 Jolla Mobile Ltd
  * Copyright (C) 2019-2025 Slava Monich <slava@monich.com>
  * Copyright (C) 2019-2021 Jolla Ltd.
  *
@@ -47,38 +48,45 @@
 
 #include <gutil_macros.h>
 #include <gutil_misc.h>
+#include <gutil_weakref.h>
 
 #include <glib-object.h>
 
 typedef GObjectClass NciSmObjectClass;
 
-typedef struct nci_sm_closure {
-    GCClosure cclosure;
-    NciSmFunc func;
-    gpointer* user_data;
-} NciSmClosure;
-
-typedef struct nci_sm_intf_activated_closure {
-    GCClosure cclosure;
-    NciSmIntfActivationFunc func;
-    gpointer* user_data;
-} NciSmIntfActivationClosure;
-
 typedef struct nci_sm_object {
     GObject object;
     NciSm sm;
+    GUtilWeakRef* ref;
     GPtrArray* states;
     GPtrArray* transitions;
     NciTransition* reset_transition;
     NciTransition* next_transition;
     NciTransition* active_transition;
     NciState* active_state;
+    NciCorePause* pause;
     gint entering_state;
     guint pending_switch_id;
     guint32 pending_signals;
     NciNfcid1 default_la_nfcid1;
     NciAtsHb default_li_a_hb;
 } NciSmObject;
+
+struct nci_core_pause {
+    gint ref_count;
+    GUtilWeakRef* sm_ref;
+};
+
+typedef struct nci_sm_closure {
+    GCClosure cclosure;
+    gpointer* user_data;
+    union {
+        GCallback cb;
+        NciSmFunc state;
+        NciSmIntfActivationFunc intf_activation;
+        NciSmPauseFunc pause;
+    } func;
+} NciSmClosure;
 
 typedef struct nci_sm_switch {
     NciSmObject* obj;
@@ -95,12 +103,16 @@ typedef enum nci_sm_signal {
     SIGNAL_NEXT_STATE,
     SIGNAL_LAST_STATE,
     SIGNAL_INTF_ACTIVATED,
+    SIGNAL_INITIALIZED,
+    SIGNAL_PREDISCOVER,
     SIGNAL_COUNT
 } NCI_SM_SIGNAL;
 
 #define SIGNAL_LAST_STATE_NAME      "nci-sm-last-state"
 #define SIGNAL_NEXT_STATE_NAME      "nci-sm-next-state"
 #define SIGNAL_INTF_ACTIVATED_NAME  "nci-sm-intf-activated"
+#define SIGNAL_INITIALIZED_NAME     "nci-sm-initialized"
+#define SIGNAL_PREDISCOVER_NAME     "nci-sm-prediscover"
 
 static guint nci_sm_signals[SIGNAL_COUNT] = { 0 };
 
@@ -221,6 +233,7 @@ nci_sm_finish_active_transition(
     if (self->active_transition) {
         NciTransition* finished = self->active_transition;
 
+        self->pause = NULL;
         self->active_transition = NULL;
         nci_transition_finished(finished);
         nci_transition_unref(finished);
@@ -237,6 +250,9 @@ nci_sm_start_transition(
     if (self->active_transition != transition) {
         nci_sm_finish_active_transition(self);
     }
+
+    /* Dismiss the pause if there was one */
+    self->pause = NULL;
 
     /* Optimistically mark this transition as active */
     self->active_transition = nci_transition_ref(transition);
@@ -390,21 +406,31 @@ nci_sm_enter_state_internal(
 
 static
 void
-nci_sm_closure_cb(
+nci_sm_state_closure_cb(
     NciSmObject* self,
     NciSmClosure* closure)
 {
-    closure->func(&self->sm, closure->user_data);
+    closure->func.state(&self->sm, closure->user_data);
 }
 
 static
 void
-nci_sm_intf_activated_closure_cb(
+nci_sm_intf_activation_closure_cb(
     NciSmObject* self,
     const NciIntfActivationNtf* ntf,
-    NciSmIntfActivationClosure* closure)
+    NciSmClosure* closure)
 {
-    closure->func(&self->sm, ntf, closure->user_data);
+    closure->func.intf_activation(&self->sm, ntf, closure->user_data);
+}
+
+static
+void
+nci_sm_pause_closure_cb(
+    NciSmObject* self,
+    NciCorePause* pause,
+    NciSmClosure* closure)
+{
+    closure->func.pause(&self->sm, pause, closure->user_data);
 }
 
 static
@@ -412,19 +438,20 @@ gulong
 nci_sm_add_signal_handler(
     NciSm* sm,
     NCI_SM_SIGNAL signal,
-    NciSmFunc func,
+    GCallback cb,
+    GCallback handler,
     void* user_data)
 {
     NciSmObject* self = nci_sm_object_cast(sm);
 
-    if (G_LIKELY(self) && G_LIKELY(func)) {
+    if (G_LIKELY(self) && G_LIKELY(handler)) {
         NciSmClosure* closure = (NciSmClosure*)
             g_closure_new_simple(sizeof(NciSmClosure), NULL);
 
         closure->cclosure.closure.data = closure;
-        closure->cclosure.callback = G_CALLBACK(nci_sm_closure_cb);
-        closure->func = func;
+        closure->cclosure.callback = cb;
         closure->user_data = user_data;
+        closure->func.cb = handler;
 
         return g_signal_connect_closure_by_id(self, nci_sm_signals[signal], 0,
             &closure->cclosure.closure, FALSE);
@@ -577,6 +604,86 @@ nci_sm_restart(
 }
 
 /*==========================================================================*
+ * Pause
+ *==========================================================================*/
+
+static
+NciCorePause*
+nci_sm_pause_new(
+    NciSmObject* self)
+{
+    NciCorePause* pause = g_slice_new0(NciCorePause);
+
+    pause->ref_count = 1;
+    pause->sm_ref = gutil_weakref_ref(self->ref);
+    return pause;
+}
+
+static
+void
+nci_sm_pause_finalize(
+    NciCorePause* pause)
+{
+    gutil_weakref_unref(pause->sm_ref);
+    gutil_slice_free(pause);
+}
+
+NciCorePause*
+nci_core_pause_ref(
+    NciCorePause* pause) /* Since 1.2.1 */
+{
+    if (G_LIKELY(pause)) {
+        pause->ref_count++;
+    }
+    return pause;
+}
+
+void
+nci_core_pause_unref(
+    NciCorePause* pause) /* Since 1.2.1 */
+{
+    if (G_LIKELY(pause) && !(--(pause->ref_count))) {
+        NciSmObject* obj = gutil_weakref_get(pause->sm_ref);
+
+        if (obj) {
+            /* Resume the paused transaction */
+            if (obj->pause == pause) {
+                obj->pause = NULL;
+                nci_transition_resume(obj->active_transition);
+            }
+            g_object_unref(obj);
+        }
+        nci_sm_pause_finalize(pause);
+    }
+}
+
+static
+void
+nci_sm_emit_pause_signal(
+    NciSmObject* self,
+    NCI_SM_SIGNAL sig)
+{
+    NciCorePause* pause = nci_sm_pause_new(self);
+
+    self->pause = NULL;
+    g_object_ref(self);
+    g_signal_emit(self, nci_sm_signals[sig], 0, pause);
+    if (pause->ref_count > 1) {
+        /* The pause has actually been requested */
+        if (!self->pause && self->active_transition) {
+            self->pause = pause;
+            nci_transition_pause(self->active_transition);
+        }
+        /* Drop our reference */
+        nci_core_pause_unref(pause);
+    } else {
+        /* Let the transition to continue */
+        nci_sm_pause_finalize(pause);
+    }
+    g_object_ref(self);
+}
+
+/*==========================================================================*
  * Interface
  *==========================================================================*/
 
@@ -718,11 +825,8 @@ nci_sm_switch_to(
         NciState* state = nci_sm_state_by_id(self, id);
 
         if (G_LIKELY(state)) {
-            if (self->pending_switch_id) {
-                /* Cancel previously scheduled switch */
-                g_source_remove(self->pending_switch_id);
-                self->pending_switch_id = 0;
-            }
+            /* Cancel previously scheduled switch */
+            gutil_source_clear(&self->pending_switch_id);
             if (self->entering_state) {
                 /* Will do it later on a fresh stack */
                 NciSmSwitch* data = g_slice_new(NciSmSwitch);
@@ -831,10 +935,7 @@ nci_sm_reset(
         NciState* idle = nci_sm_state_by_id(self, NCI_RFST_IDLE);
 
         /* Cancel queued actions */
-        if (self->pending_switch_id) {
-            g_source_remove(self->pending_switch_id);
-            self->pending_switch_id = 0;
-        }
+        gutil_source_clear(&self->pending_switch_id);
         if (self->next_transition) {
             nci_transition_unref(self->next_transition);
             self->next_transition = NULL;
@@ -1037,7 +1138,9 @@ nci_sm_add_last_state_handler(
     NciSmFunc func,
     void* user_data)
 {
-    return nci_sm_add_signal_handler(sm, SIGNAL_LAST_STATE, func, user_data);
+    return nci_sm_add_signal_handler(sm, SIGNAL_LAST_STATE,
+        G_CALLBACK(nci_sm_state_closure_cb),
+        G_CALLBACK(func), user_data);
 }
 
 gulong
@@ -1046,7 +1149,9 @@ nci_sm_add_next_state_handler(
     NciSmFunc func,
     void* user_data)
 {
-    return nci_sm_add_signal_handler(sm, SIGNAL_NEXT_STATE, func, user_data);
+    return nci_sm_add_signal_handler(sm, SIGNAL_NEXT_STATE,
+        G_CALLBACK(nci_sm_state_closure_cb),
+        G_CALLBACK(func), user_data);
 }
 
 gulong
@@ -1055,22 +1160,31 @@ nci_sm_add_intf_activated_handler(
     NciSmIntfActivationFunc func,
     void* user_data)
 {
-    NciSmObject* self = nci_sm_object_cast(sm);
+    return nci_sm_add_signal_handler(sm, SIGNAL_INTF_ACTIVATED,
+        G_CALLBACK(nci_sm_intf_activation_closure_cb),
+        G_CALLBACK(func), user_data);
+}
 
-    if (G_LIKELY(self) && G_LIKELY(func)) {
-        NciSmIntfActivationClosure* closure = (NciSmIntfActivationClosure*)
-            g_closure_new_simple(sizeof(NciSmIntfActivationClosure), NULL);
-        GCClosure* cclosure = &closure->cclosure;
+gulong
+nci_sm_add_initialized_handler(
+    NciSm* sm,
+    NciSmPauseFunc func,
+    void* user_data)
+{
+    return nci_sm_add_signal_handler(sm, SIGNAL_INITIALIZED,
+        G_CALLBACK(nci_sm_pause_closure_cb),
+        G_CALLBACK(func), user_data);
+}
 
-        cclosure->closure.data = closure;
-        cclosure->callback = G_CALLBACK(nci_sm_intf_activated_closure_cb);
-        closure->func = func;
-        closure->user_data = user_data;
-
-        return g_signal_connect_closure_by_id(self, nci_sm_signals
-            [SIGNAL_INTF_ACTIVATED], 0, &cclosure->closure, FALSE);
-    }
-    return 0;
+gulong
+nci_sm_add_prediscover_handler(
+    NciSm* sm,
+    NciSmPauseFunc func,
+    void* user_data)
+{
+    return nci_sm_add_signal_handler(sm, SIGNAL_PREDISCOVER,
+        G_CALLBACK(nci_sm_pause_closure_cb),
+        G_CALLBACK(func), user_data);
 }
 
 void
@@ -1136,6 +1250,20 @@ nci_sm_remove_weak_pointer(
             *ptr = NULL;
         }
     }
+}
+
+void
+nci_sm_initialized(
+    NciSm* sm)
+{
+    nci_sm_emit_pause_signal(nci_sm_object_cast(sm), SIGNAL_INITIALIZED);
+}
+
+void
+nci_sm_prediscover(
+    NciSm* sm)
+{
+    nci_sm_emit_pause_signal(nci_sm_object_cast(sm), SIGNAL_PREDISCOVER);
 }
 
 gboolean
@@ -1327,6 +1455,7 @@ nci_sm_object_init(
     /* Only poll modes by default */
     sm->op_mode = NFC_OP_MODE_RW | NFC_OP_MODE_POLL;
     sm->techs = NCI_TECH_DEFAULT;
+    self->ref = gutil_weakref_new(self);
     self->transitions = g_ptr_array_new_with_free_func((GDestroyNotify)
         nci_transition_unref);
     self->states = g_ptr_array_new_full(NCI_CORE_STATES, (GDestroyNotify)
@@ -1350,10 +1479,9 @@ nci_sm_object_finalize(
     NciSmObject* self = THIS(object);
     NciSm* sm = &self->sm;
 
-    if (self->pending_switch_id) {
-        g_source_remove(self->pending_switch_id);
-        self->pending_switch_id = 0;
-    }
+    self->pause = NULL;
+    gutil_weakref_unref(self->ref);
+    gutil_source_remove(self->pending_switch_id);
     nci_sm_finish_active_transition(self);
     nci_state_leave(self->active_state);
     if (sm->rf_interfaces) {
@@ -1371,15 +1499,25 @@ void
 nci_sm_object_class_init(
     NciSmObjectClass* klass)
 {
+    GType type = G_OBJECT_CLASS_TYPE(klass);
+
     G_OBJECT_CLASS(klass)->finalize = nci_sm_object_finalize;
     nci_sm_signals[SIGNAL_LAST_STATE] =
-        g_signal_new(SIGNAL_LAST_STATE_NAME, G_OBJECT_CLASS_TYPE(klass),
+        g_signal_new(SIGNAL_LAST_STATE_NAME, type,
             G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
     nci_sm_signals[SIGNAL_NEXT_STATE] =
-        g_signal_new(SIGNAL_NEXT_STATE_NAME, G_OBJECT_CLASS_TYPE(klass),
+        g_signal_new(SIGNAL_NEXT_STATE_NAME, type,
             G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
     nci_sm_signals[SIGNAL_INTF_ACTIVATED] =
-        g_signal_new(SIGNAL_INTF_ACTIVATED_NAME, G_OBJECT_CLASS_TYPE(klass),
+        g_signal_new(SIGNAL_INTF_ACTIVATED_NAME, type,
+            G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
+            G_TYPE_POINTER);
+    nci_sm_signals[SIGNAL_INITIALIZED] =
+        g_signal_new(SIGNAL_INITIALIZED_NAME, type,
+            G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
+            G_TYPE_POINTER);
+    nci_sm_signals[SIGNAL_PREDISCOVER] =
+        g_signal_new(SIGNAL_PREDISCOVER_NAME, type,
             G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
             G_TYPE_POINTER);
 }

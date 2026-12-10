@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2026 Jolla Mobile Ltd
  * Copyright (C) 2018-2025 Slava Monich <slava@monich.com>
  * Copyright (C) 2018-2021 Jolla Ltd.
  *
@@ -114,6 +115,13 @@ void
     NCI_CORE_PARAM key,
     void* user_data); /* Since 1.1.29 */
 
+typedef
+void
+(*NciCorePauseFunc)(
+    NciCore* nci,
+    NciCorePause* pause,
+    void* user_data); /* Since 1.2.1 */
+
 NciCore*
 nci_core_new(
     NciHalIo* io);
@@ -213,6 +221,18 @@ nci_core_add_param_change_handler(
     NciCoreParamChangeFunc func,
     void* user_data); /* Since 1.1.29 */
 
+gulong
+nci_core_add_initialized_handler(
+    NciCore* nci,
+    NciCorePauseFunc func,
+    void* user_data); /* Since 1.2.1 */
+
+gulong
+nci_core_add_prediscover_handler(
+    NciCore* nci,
+    NciCorePauseFunc func,
+    void* user_data); /* Since 1.2.1 */
+
 void
 nci_core_remove_handler(
     NciCore* nci,
@@ -226,6 +246,20 @@ nci_core_remove_handlers(
 
 #define nci_core_remove_all_handlers(core,ids) \
     nci_core_remove_handlers(core, ids, G_N_ELEMENTS(ids))
+
+/*
+ * NciCorePauseFunc receives NciCorePause as a parameter. Taking the reference
+ * with nci_core_pause_ref() pauses the NCI state machine until all references
+ * are released with nci_core_pause_ref().
+ */
+
+NciCorePause*
+nci_core_pause_ref(
+    NciCorePause* pause); /* Since 1.2.1 */
+
+void
+nci_core_pause_unref(
+    NciCorePause* pause); /* Since 1.2.1 */
 
 G_END_DECLS
 

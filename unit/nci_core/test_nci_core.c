@@ -205,7 +205,7 @@ static const guint8 CORE_SET_CONFIG_RSP_ERROR[] = {
 };
 static const guint8 CORE_GET_CONFIG_CMD_DISCOVERY[] = {
     /* LA_SENS_RES_1, LA_SEL_INFO, LA_NFCID1, LF_PROTOCOL_TYPE, LI_A_HIST_BY */
-    0x20, 0x03, 0x06, 0x05, 0x30, 0x32, 0x33, 0x50, 0x59 
+    0x20, 0x03, 0x06, 0x05, 0x30, 0x32, 0x33, 0x50, 0x59
 };
 static const guint8 CORE_GET_CONFIG_RSP_DISCOVERY_INVALID_PARAM[] = {
     0x40, 0x03, 0x06, NCI_STATUS_INVALID_PARAM, 0x02,
@@ -796,6 +796,25 @@ test_data_packet_handler_not_reached(
     g_assert_not_reached();
 }
 
+static
+gboolean
+test_pause_resume(
+    void* pause)
+{
+    nci_core_pause_unref(pause);
+    return G_SOURCE_REMOVE;
+}
+
+static
+void
+test_pause_resume_later(
+    NciCore* nci,
+    NciCorePause* pause,
+    void* user_data)
+{
+    g_idle_add(test_pause_resume, nci_core_pause_ref(pause));
+}
+
 /*==========================================================================*
  * Dummy HAL
  *==========================================================================*/
@@ -1246,6 +1265,9 @@ test_null(
     nci_core_restart(NULL);
     nci_core_free(NULL);
 
+    g_assert(!nci_core_pause_ref(NULL));
+    nci_core_pause_unref(NULL);
+
     nci_core_free(nci);
 }
 
@@ -1403,13 +1425,28 @@ test_init_ok_done(
 
 static
 void
+test_init_ok_initialized(
+    NciCore* nci,
+    NciCorePause* pause,
+    void* user_data)
+{
+    gboolean* initialized = user_data;
+
+    g_assert_false(*initialized);
+    *initialized = TRUE;
+    g_idle_add(test_pause_resume, nci_core_pause_ref(pause));
+}
+
+static
+void
 test_init_ok(
     void)
 {
     TestHalIo* hal = test_hal_io_new();
     NciCore* nci = nci_core_new(&hal->io);
     GMainLoop* loop = g_main_loop_new(NULL, TRUE);
-    gulong id[2];
+    gulong id[3];
+    gboolean initialized = FALSE;
 
     /* Second time does nothing */
     nci_core_set_state(nci, NCI_RFST_IDLE);
@@ -1434,17 +1471,23 @@ test_init_ok(
         test_init_ok_done, loop);
     id[1] = nci_core_add_data_packet_handler(nci,
         test_data_packet_handler_not_reached, NULL);
+    id[2] = nci_core_add_initialized_handler(nci,
+        test_init_ok_initialized, &initialized);
 
     g_assert(id[0]);
     g_assert(id[1]);
+    g_assert(id[2]);
 
     test_run_loop(&test_opt, loop);
 
-    g_assert(nci->current_state == NCI_RFST_IDLE);
-    g_assert(nci->next_state == NCI_RFST_IDLE);
+    g_assert_cmpint(nci->current_state, == ,NCI_RFST_IDLE);
+    g_assert_cmpint(nci->next_state, == ,NCI_RFST_IDLE);
+    g_assert_true(initialized);
+
     nci_core_remove_all_handlers(nci, id);
     g_assert(!id[0]);
     g_assert(!id[1]);
+    g_assert(!id[2]);
     nci_core_free(nci);
     test_hal_io_free(hal);
     g_main_loop_unref(loop);
@@ -1601,6 +1644,7 @@ test_init_failed4(
  *==========================================================================*/
 
 typedef struct test_nci_sm_entry TestSmEntry;
+typedef struct test_nci_sm_entry_pause TestSmEntryPause;
 typedef struct test_nci_sm_entry_params TestSmEntryParams;
 typedef struct test_nci_sm_entry_timeout TestSmEntryTimeout;
 typedef struct test_nci_sm_entry_send_data TestSmEntrySendData;
@@ -1627,6 +1671,9 @@ typedef struct test_nci_sm {
 struct test_nci_sm_entry {
     void (*func)(TestNciSm* test);
     union {
+        struct test_nci_sm_entry_pause {
+            NciCorePauseFunc fn;
+        } pause;
         struct test_nci_sm_entry_params {
             const NciCoreParam* const* list;
             gboolean reset;
@@ -1670,6 +1717,9 @@ struct test_nci_sm_entry {
     } data;
 };
 
+#define TEST_NCI_SM_SET_PREDISCOVER_HOOK(hook) {        \
+    .func = test_nci_set_prediscover_hook, \
+    .data.pause.fn = hook }
 #define TEST_NCI_SM_SET_PARAMS(par, rst) { \
     .func = test_nci_sm_set_params, \
     .data.params = { .list = par, .reset = rst } }
@@ -1720,6 +1770,16 @@ struct test_nci_sm_entry {
     .data.handle_data = { .request = { req, sizeof(req) }, \
                           .response = { resp, sizeof(resp) } }}
 #define TEST_NCI_SM_END() { .func = NULL }
+
+static
+void
+test_nci_set_prediscover_hook(
+    TestNciSm* test)
+{
+    const TestSmEntryPause* pause = &test->entry->data.pause;
+
+    nci_core_add_prediscover_handler(test->nci, pause->fn, test);
+}
 
 static
 void
@@ -2311,6 +2371,7 @@ static const TestSmEntry test_nci_sm_ignore_unexpected_rsp[] = {
 static const TestSmEntry test_nci_sm_discovery_no_routing[] = {
     TEST_NCI_SM_SET_STATE(NCI_RFST_DISCOVERY),
     TEST_NCI_SM_ASSERT_STATES(NCI_STATE_INIT, NCI_RFST_DISCOVERY),
+    TEST_NCI_SM_SET_PREDISCOVER_HOOK(test_pause_resume_later),
 
     TEST_NCI_SM_EXPECT_CMD(CORE_RESET_CMD),
     TEST_NCI_SM_QUEUE_RSP(CORE_RESET_RSP),
