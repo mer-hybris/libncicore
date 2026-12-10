@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2026 Jolla Mobile Ltd
  * Copyright (C) 2019-2024 Slava Monich <slava@monich.com>
  * Copyright (C) 2019-2020 Jolla Ltd.
  *
@@ -385,6 +386,8 @@ test_transition(
     nci_transition_stall(null, NCI_STALL_ERROR);
     g_assert(!nci_transition_active(null));
     g_assert(!nci_transition_start(null));
+    nci_transition_pause(null);
+    nci_transition_resume(null);
     nci_transition_finish(null, NULL);
     nci_transition_finished(null);
     nci_transition_handle_ntf(null, 0, 0, NULL);
@@ -634,6 +637,7 @@ test_transitions(
     NciSm* sm = nci_sm_new(&test_io);
     TestState* test_state = test_state_new(sm, TEST_STATE, "TEST");
     TestTransition* test_transition;
+    NciTransition* test_tx;
     int count = 0;
     gulong id = nci_sm_add_next_state_handler(sm, test_count_cb, &count);
 
@@ -641,7 +645,18 @@ test_transitions(
     nci_sm_add_state(sm, NCI_STATE(test_state));
     test_transition = test_transition_new(sm, TEST_STATE);
     g_assert(test_transition);
-    nci_sm_add_transition(sm, NCI_RFST_IDLE, &test_transition->transition);
+    test_tx = &test_transition->transition;
+    nci_sm_add_transition(sm, NCI_RFST_IDLE, test_tx);
+
+    /* Pause/resume */
+    g_assert_false(test_tx->paused);
+    nci_transition_pause(test_tx);
+    g_assert_true(test_tx->paused);
+    nci_transition_pause(test_tx); /* Already paused, no effect */
+
+    nci_transition_resume(test_tx);
+    g_assert_false(test_tx->paused);
+    nci_transition_resume(test_tx); /* Already resumed, no effect */
 
     /* Simulate IDLE -> TEST switch failure */
     test_transition->fail_start = TRUE;

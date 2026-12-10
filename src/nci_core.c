@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2026 Jolla Mobile Ltd
  * Copyright (C) 2018-2025 Slava Monich <slava@monich.com>
  * Copyright (C) 2018-2021 Jolla Ltd.
  *
@@ -58,6 +59,7 @@ typedef struct nci_core_closure {
         NciCoreIntfActivationFunc intf_activation;
         NciCoreDataPacketFunc data_packet;
         NciCoreParamChangeFunc param_change;
+        NciCorePauseFunc pause;
     } func;
 } NciCoreClosure;
 
@@ -71,6 +73,8 @@ enum nci_core_events {
     EVENT_LAST_STATE,
     EVENT_NEXT_STATE,
     EVENT_INTF_ACTIVATED,
+    EVENT_INITIALIZED,
+    EVENT_PREDISCOVER,
     EVENT_COUNT
 };
 
@@ -103,6 +107,8 @@ typedef enum nci_core_signal {
     SIGNAL_INTF_ACTIVATED,
     SIGNAL_DATA_PACKET,
     SIGNAL_PARAM_CHANGED,
+    SIGNAL_INITIALIZED,
+    SIGNAL_PREDISCOVER,
     SIGNAL_COUNT
 } NCI_CORE_SIGNAL;
 
@@ -111,6 +117,8 @@ typedef enum nci_core_signal {
 #define SIGNAL_INTF_ACTIVATED_NAME  "nci-core-intf-activated"
 #define SIGNAL_DATA_PACKET_NAME     "nci-core-data-packet"
 #define SIGNAL_PARAM_CHANGED_NAME   "nci-core-param-changed"
+#define SIGNAL_INITIALIZED_NAME     "nci-core-initialized"
+#define SIGNAL_PREDISCOVER_NAME     "nci-core-prediscover"
 
 static guint nci_core_signals[SIGNAL_COUNT] = { 0 };
 
@@ -281,6 +289,28 @@ nci_core_intf_activated(
         [SIGNAL_INTF_ACTIVATED], 0, ntf);
 }
 
+static
+void
+nci_core_initialized(
+    NciSm* sm,
+    NciCorePause* pause,
+    void* user_data)
+{
+    g_signal_emit(THIS(user_data), nci_core_signals
+        [SIGNAL_INITIALIZED], 0, pause);
+}
+
+static
+void
+nci_core_prediscover(
+    NciSm* sm,
+    NciCorePause* pause,
+    void* user_data)
+{
+    g_signal_emit(THIS(user_data), nci_core_signals
+        [SIGNAL_PREDISCOVER], 0, pause);
+}
+
 /*
  * We can't directly connect the provided callback because
  * it expects the first parameter to point to NciCore part
@@ -328,6 +358,16 @@ nci_core_param_change_closure_cb(
     NciCoreClosure* closure)
 {
     closure->func.param_change(&self->core, key, closure->user_data);
+}
+
+static
+void
+nci_core_pause_closure_cb(
+    NciCoreObject* self,
+    NciCorePause* pause,
+    NciCoreClosure* closure)
+{
+    closure->func.pause(&self->core, pause, closure->user_data);
 }
 
 static
@@ -747,7 +787,13 @@ nci_core_new(
         self->event_ids[EVENT_INTF_ACTIVATED] =
             nci_sm_add_intf_activated_handler(sm,
                 nci_core_intf_activated, self);
-        return core;
+         self->event_ids[EVENT_INITIALIZED] =
+             nci_sm_add_initialized_handler(sm,
+                nci_core_initialized, self);
+         self->event_ids[EVENT_PREDISCOVER] =
+             nci_sm_add_prediscover_handler(sm,
+                nci_core_prediscover, self);
+       return core;
     }
     return NULL;
 }
@@ -1046,6 +1092,28 @@ nci_core_add_param_change_handler(
             G_CALLBACK(func), user_data) : 0;
 }
 
+gulong
+nci_core_add_initialized_handler(
+    NciCore* core,
+    NciCorePauseFunc func,
+    void* user_data) /* Since 1.2.1 */
+{
+    return nci_core_add_signal_handler(core, SIGNAL_INITIALIZED, 0,
+        G_CALLBACK(nci_core_pause_closure_cb),
+        G_CALLBACK(func), user_data);
+}
+
+gulong
+nci_core_add_prediscover_handler(
+    NciCore* core,
+    NciCorePauseFunc func,
+    void* user_data) /* Since 1.2.1 */
+{
+    return nci_core_add_signal_handler(core, SIGNAL_PREDISCOVER, 0,
+        G_CALLBACK(nci_core_pause_closure_cb),
+        G_CALLBACK(func), user_data);
+}
+
 void
 nci_core_remove_handler(
     NciCore* core,
@@ -1132,6 +1200,14 @@ nci_core_object_class_init(
         g_signal_new(SIGNAL_PARAM_CHANGED_NAME, type,
             G_SIGNAL_RUN_FIRST | G_SIGNAL_DETAILED, 0, NULL, NULL, NULL,
             G_TYPE_NONE, 1, G_TYPE_INT);
+    nci_core_signals[SIGNAL_INITIALIZED] =
+        g_signal_new(SIGNAL_INITIALIZED_NAME, type,
+            G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
+            G_TYPE_POINTER);
+    nci_core_signals[SIGNAL_PREDISCOVER] =
+        g_signal_new(SIGNAL_PREDISCOVER_NAME, type,
+            G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
+            G_TYPE_POINTER);
 }
 
 /*

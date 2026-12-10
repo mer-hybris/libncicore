@@ -85,6 +85,13 @@ void
     const NciIntfActivationNtf* ntf,
     void* user_data);
 
+typedef
+void
+(*NciSmPauseFunc)(
+    NciSm* sm,
+    NciCorePause* pause,
+    void* user_data);
+
 /* Universal interface, used all over the place */
 
 NciState*
@@ -192,6 +199,20 @@ nci_sm_add_intf_activated_handler(
     void* user_data)
     NCI_INTERNAL;
 
+gulong
+nci_sm_add_initialized_handler(
+    NciSm* sm,
+    NciSmPauseFunc func,
+    void* user_data)
+    NCI_INTERNAL;
+
+gulong
+nci_sm_add_prediscover_handler(
+    NciSm* sm,
+    NciSmPauseFunc func,
+    void* user_data)
+    NCI_INTERNAL;
+
 void
 nci_sm_remove_handler(
     NciSm* sm,
@@ -228,6 +249,16 @@ nci_sm_get_state(
 
 NciSar*
 nci_sm_sar(
+    NciSm* sm)
+    NCI_INTERNAL;
+
+void
+nci_sm_initialized(
+    NciSm* sm)
+    NCI_INTERNAL;
+
+void
+nci_sm_prediscover(
     NciSm* sm)
     NCI_INTERNAL;
 

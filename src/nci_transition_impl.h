@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2026 Jolla Mobile Ltd
  * Copyright (C) 2019-2024 Slava Monich <slava@monich.com>
  * Copyright (C) 2019-2020 Jolla Ltd.
  *
@@ -46,7 +47,9 @@
 
 typedef struct nci_transition_class {
     GObjectClass parent;
+    const char* name;
     gboolean (*start)(NciTransition* self);
+    void (*resume)(NciTransition* self);
     void (*finished)(NciTransition* self);
     void (*handle_ntf)(NciTransition* self, guint8 gid, guint8 oid,
         const GUtilData* payload);
