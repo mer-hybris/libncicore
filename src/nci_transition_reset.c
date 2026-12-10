@@ -44,10 +44,14 @@
 #include "nci_sm.h"
 #include "nci_log.h"
 
-typedef NciTransition NciTransitionReset;
 typedef NciTransitionClass NciTransitionResetClass;
+typedef struct nci_transition_reset {
+    NciTransition transition;
+    guint run_id;
+} NciTransitionReset;
 
 #define THIS_TYPE nci_transition_reset_get_type()
+#define THIS(obj) G_TYPE_CHECK_INSTANCE_CAST(obj, THIS_TYPE, NciTransitionReset)
 #define PARENT_CLASS (nci_transition_reset_parent_class)
 #define PARENT_CLASS_CALL(method) (NCI_TRANSITION_CLASS(PARENT_CLASS)->method)
 
@@ -88,6 +92,13 @@ G_DEFINE_TYPE(NciTransitionReset, nci_transition_reset, NCI_TYPE_TRANSITION)
  *            |                     ok
  *            |                     |
  *            v                     v
+ *          +-------------------------+
+ *          |     coreInitialized()   |
+ *          +-------------------------+
+ *                       |
+ *                    [resume]
+ *                       |
+ *                       v
  *          +-------------------------+
  *          |      SET_CONFIG_CMD     |
  *          +-------------------------+
@@ -246,6 +257,44 @@ nci_transition_reset_set_config(
 
 static
 void
+nci_transition_reset_init_done(
+    NciTransition* self,
+    const GUtilData* payload)
+{
+    /*
+     * The handler of the signal emitted by nci_sm_initialized() may restart
+     * this transition, which increments its (i.e. our) run id. If we detect
+     * the run id change, we must abort the initialization sequence.
+     */
+    const guint run_id = THIS(self)->run_id;
+
+    /*
+     * Android's HIDL-based HAL expects CORE_INIT_RSP that includes the
+     * redundant 3-byte NCI packet header, prepend it to the payload.
+     */
+    guchar* nci_packet = g_malloc(payload->size + 3);
+    GBytes* bytes;
+
+    memcpy(nci_packet + 3, payload->bytes, payload->size);
+    nci_packet[0] = NCI_MT_RSP_PKT | NCI_GID_CORE;
+    nci_packet[1] = NCI_OID_CORE_INIT;
+    nci_packet[2] = (guchar) payload->size;
+    bytes = g_bytes_new_take(nci_packet, payload->size + 3);
+    nci_sm_initialized(nci_transition_sm(self), bytes);
+    g_bytes_unref(bytes);
+
+    /*
+     * coreInitialized() hook could pause this transition or even restart
+     * the whole state machine (and re-run this reset transition).
+     */
+    if (run_id == THIS(self)->run_id /* the transtion wasn't restarted */ &&
+        !self->paused && nci_transition_active(self)) {
+        nci_transition_reset_set_config(self);
+    }
+}
+
+static
+void
 nci_transition_reset_init_v1_rsp(
     NCI_REQUEST_STATUS status,
     const GUtilData* payload,
@@ -329,7 +378,7 @@ nci_transition_reset_init_v1_rsp(
             nci_sar_set_max_logical_connections(sar, max_logical_conns);
             nci_sar_set_max_control_payload_size(sar, max_control_payload);
             nci_sar_set_max_data_payload_size(sar, 0 /* Reset to default */);
-            nci_transition_reset_set_config(self);
+            nci_transition_reset_init_done(self, payload);
             return;
         }
         GWARN("CORE_INIT (v1) failed (or is incomprehensible)");
@@ -437,7 +486,7 @@ nci_transition_reset_init_v2_rsp(
             nci_sar_set_max_logical_connections(sar, max_logical_conns);
             nci_sar_set_max_control_payload_size(sar, max_control_payload);
             nci_sar_set_max_data_payload_size(sar, 0 /* Reset to default */);
-            nci_transition_reset_set_config(self);
+            nci_transition_reset_init_done(self, payload);
             return;
         }
         GWARN("CORE_INIT (v2) failed (or is incomprehensible)");
@@ -620,6 +669,9 @@ nci_transition_reset_start(
          */
         static const guint8 cmd[] = { 0x00 /* Keep Configuration */ };
 
+        /* New id for the next run */
+        THIS(self)->run_id++;
+
         /* Reset the state */
         if (sm->rf_interfaces) {
             g_bytes_unref(sm->rf_interfaces);
@@ -638,6 +690,16 @@ nci_transition_reset_start(
     return FALSE;
 }
 
+static
+void
+nci_transition_reset_resume(
+    NciTransition* self)
+{
+    /* We can only be paused right before sending SET_CONFIG_CMD */
+    PARENT_CLASS_CALL(resume)(self);
+    nci_transition_reset_set_config(self);
+}
+
 /*==========================================================================*
  * Internals
  *==========================================================================*/
@@ -654,7 +716,9 @@ void
 nci_transition_reset_class_init(
     NciTransitionResetClass* klass)
 {
+    klass->name = "Reset";
     klass->start = nci_transition_reset_start;
+    klass->resume = nci_transition_reset_resume;
     klass->handle_ntf = nci_transition_reset_handle_ntf;
 }
 

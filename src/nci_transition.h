@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2026 Jolla Mobile Ltd
  * Copyright (C) 2019-2024 Slava Monich <slava@monich.com>
  * Copyright (C) 2019-2020 Jolla Ltd.
  *
@@ -52,6 +53,7 @@ struct nci_transition {
     GObject object;
     NciTransitionPriv* priv;
     NciState* dest;
+    gboolean paused;
 };
 
 GType nci_transition_get_type(void) NCI_INTERNAL;
@@ -77,6 +79,16 @@ nci_transition_unref(
 
 gboolean
 nci_transition_start(
+    NciTransition* transition)
+    NCI_INTERNAL;
+
+void
+nci_transition_pause(
+    NciTransition* transition)
+    NCI_INTERNAL;
+
+void
+nci_transition_resume(
     NciTransition* transition)
     NCI_INTERNAL;
 
