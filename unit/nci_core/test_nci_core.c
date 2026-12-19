@@ -778,6 +778,15 @@ static const guint8 APDU_OK_CMD[] = {
 
 static
 void
+test_inc_cb(
+    NciCore* nci,
+    void* user_data)
+{
+    (*((int*)user_data))++;
+}
+
+static
+void
 test_bytes_unref(
     gpointer bytes)
 {
@@ -1236,6 +1245,7 @@ test_null(
     g_assert(!nci_core_send_data_msg(NULL, 0, NULL, NULL, NULL, NULL));
     g_assert(!nci_core_add_current_state_changed_handler(NULL, NULL, NULL));
     g_assert(!nci_core_add_next_state_changed_handler(NULL, NULL, NULL));
+    g_assert(!nci_core_add_busy_changed_handler(NULL, NULL, NULL));
     g_assert(!nci_core_add_intf_activated_handler(NULL, NULL, NULL));
     g_assert(!nci_core_add_data_packet_handler(NULL, NULL, NULL));
     g_assert(!nci_core_add_params_change_handler(NULL, NULL, NULL));
@@ -1243,6 +1253,7 @@ test_null(
 
     g_assert(!nci_core_add_current_state_changed_handler(nci, NULL, NULL));
     g_assert(!nci_core_add_next_state_changed_handler(nci, NULL, NULL));
+    g_assert(!nci_core_add_busy_changed_handler(nci, NULL, NULL));
     g_assert(!nci_core_add_intf_activated_handler(nci, NULL, NULL));
     g_assert(!nci_core_add_data_packet_handler(nci, NULL, NULL));
     g_assert(!nci_core_add_params_change_handler(nci, NULL, NULL));
@@ -1367,7 +1378,8 @@ test_restart(
     TestHalIo* hal = test_hal_io_new();
     NciCore* nci = nci_core_new(&hal->io);
     GMainLoop* loop = g_main_loop_new(NULL, TRUE);
-    gulong id;
+    int busy_count = 0;
+    gulong id[2];
 
     nci->cmd_timeout = (test_opt.flags & TEST_FLAG_DEBUG) ? 0 :
         TEST_DEFAULT_CMD_TIMEOUT;
@@ -1378,14 +1390,20 @@ test_restart(
     test_hal_io_queue_rsp(hal, CORE_INIT_RSP);
     test_hal_io_queue_rsp(hal, CORE_SET_CONFIG_RSP);
 
-    id = nci_core_add_current_state_changed_handler(nci,
+    id[0] = nci_core_add_current_state_changed_handler(nci,
         test_restart_done, loop);
+    id[1] = nci_core_add_busy_changed_handler(nci,
+        test_inc_cb, &busy_count);
     nci_core_restart(nci);
+    g_assert_true(nci->busy);
+    g_assert_cmpint(busy_count, == ,1);
     test_run_loop(&test_opt, loop);
-    nci_core_remove_handler(nci, id);
+    nci_core_remove_all_handlers(nci, id);
 
-    g_assert(nci->current_state == NCI_RFST_IDLE);
-    g_assert(nci->next_state == NCI_RFST_IDLE);
+    g_assert_false(nci->busy);
+    g_assert_cmpint(nci->current_state, == ,NCI_RFST_IDLE);
+    g_assert_cmpint(nci->next_state, == ,NCI_RFST_IDLE);
+    g_assert_cmpint(busy_count, == ,2);
 
     /* Again with a cancel */
     nci_core_set_state(nci, NCI_RFST_DISCOVERY);
@@ -1396,11 +1414,12 @@ test_restart(
     test_hal_io_queue_rsp(hal, CORE_INIT_RSP);
     test_hal_io_queue_rsp(hal, CORE_SET_CONFIG_RSP);
 
-    id = nci_core_add_current_state_changed_handler(nci,
+    id[0] = nci_core_add_current_state_changed_handler(nci,
         test_restart_done, loop);
     test_run_loop(&test_opt, loop);
-    nci_core_remove_handler(nci, id);
+    nci_core_remove_handler(nci, id[0]);
 
+    g_assert_false(nci->busy);
     g_assert(nci->current_state == NCI_RFST_IDLE);
     g_assert(nci->next_state == NCI_RFST_IDLE);
 

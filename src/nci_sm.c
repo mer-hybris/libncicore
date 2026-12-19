@@ -102,6 +102,7 @@ G_DEFINE_TYPE(NciSmObject, nci_sm_object, G_TYPE_OBJECT)
 #define THIS(obj) G_TYPE_CHECK_INSTANCE_CAST(obj, THIS_TYPE, NciSmObject)
 
 typedef enum nci_sm_signal {
+    SIGNAL_BUSY, /* Must be emitted before next/last state */
     SIGNAL_NEXT_STATE,
     SIGNAL_LAST_STATE,
     SIGNAL_INTF_ACTIVATED,
@@ -110,6 +111,7 @@ typedef enum nci_sm_signal {
     SIGNAL_COUNT
 } NCI_SM_SIGNAL;
 
+#define SIGNAL_BUSY_NAME            "nci-sm-busy"
 #define SIGNAL_LAST_STATE_NAME      "nci-sm-last-state"
 #define SIGNAL_NEXT_STATE_NAME      "nci-sm-next-state"
 #define SIGNAL_INTF_ACTIVATED_NAME  "nci-sm-intf-activated"
@@ -357,6 +359,7 @@ nci_sm_enter_state_internal(
     NciParam* param)
 {
     NciTransition* next_transition;
+    const gboolean was_busy = self->active_transition != NULL;
 
     /*
      * Protect against nci_sm_switch_to() being invoked by
@@ -394,6 +397,10 @@ nci_sm_enter_state_internal(
     nci_sm_set_last_state(self, state);
     if (!self->active_transition) {
         nci_sm_set_next_state(self, state);
+    }
+
+    if ((self->active_transition != NULL) != was_busy) {
+        nci_sm_queue_signal(self, SIGNAL_BUSY);
     }
 
     /* Allow direct nci_sm_switch_to() calls */
@@ -738,10 +745,13 @@ nci_sm_switch_internal(
     NciSm* sm = &self->sm;
 
     if (sm->next_state != next) {
+        const gboolean was_busy = self->active_transition != NULL;
+
         if (self->next_transition) {
             nci_transition_unref(self->next_transition);
             self->next_transition = NULL;
         }
+
         if (self->active_transition) {
             NciState* dest = self->active_transition->dest;
 
@@ -806,6 +816,11 @@ nci_sm_switch_internal(
                 }
             }
         }
+
+        if ((self->active_transition != NULL) != was_busy) {
+            nci_sm_queue_signal(self, SIGNAL_BUSY);
+        }
+
         nci_sm_emit_pending_signals(self);
     }
 }
@@ -871,7 +886,13 @@ nci_sm_stall(
     NciSmObject* self = nci_sm_object_cast(sm);
 
     if (G_LIKELY(self)) {
+        const gboolean was_busy = self->active_transition != NULL;
+
         nci_sm_stall_internal(self, type);
+        if ((self->active_transition != NULL) != was_busy) {
+            nci_sm_queue_signal(self, SIGNAL_BUSY);
+        }
+
         nci_sm_emit_pending_signals(self);
     }
 }
@@ -964,6 +985,15 @@ nci_sm_reset(
         nci_sm_switch_internal(self, idle);
         nci_sm_emit_pending_signals(self);
     }
+}
+
+gboolean
+nci_sm_busy(
+    NciSm* sm)
+{
+    NciSmObject* self = nci_sm_object_cast(sm);
+
+    return G_LIKELY(self) && self->active_transition;
 }
 
 void
@@ -1170,6 +1200,17 @@ nci_sm_add_next_state_handler(
     void* user_data)
 {
     return nci_sm_add_signal_handler(sm, SIGNAL_NEXT_STATE,
+        G_CALLBACK(nci_sm_state_closure_cb),
+        G_CALLBACK(func), user_data);
+}
+
+gulong
+nci_sm_add_busy_handler(
+    NciSm* sm,
+    NciSmFunc func,
+    void* user_data)
+{
+    return nci_sm_add_signal_handler(sm, SIGNAL_BUSY,
         G_CALLBACK(nci_sm_state_closure_cb),
         G_CALLBACK(func), user_data);
 }
@@ -1528,6 +1569,9 @@ nci_sm_object_class_init(
             G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
     nci_sm_signals[SIGNAL_NEXT_STATE] =
         g_signal_new(SIGNAL_NEXT_STATE_NAME, type,
+            G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+    nci_sm_signals[SIGNAL_BUSY] =
+        g_signal_new(SIGNAL_BUSY_NAME, type,
             G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
     nci_sm_signals[SIGNAL_INTF_ACTIVATED] =
         g_signal_new(SIGNAL_INTF_ACTIVATED_NAME, type,

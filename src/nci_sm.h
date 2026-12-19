@@ -141,6 +141,11 @@ nci_sm_reset(
     NciSm* sm)
     NCI_INTERNAL;
 
+gboolean
+nci_sm_busy(
+    NciSm* sm)
+    NCI_INTERNAL;
+
 void
 nci_sm_set_op_mode(
     NciSm* sm,
@@ -195,6 +200,13 @@ nci_sm_add_last_state_handler(
 
 gulong
 nci_sm_add_next_state_handler(
+    NciSm* sm,
+    NciSmFunc func,
+    void* user_data)
+    NCI_INTERNAL;
+
+gulong
+nci_sm_add_busy_handler(
     NciSm* sm,
     NciSmFunc func,
     void* user_data)
