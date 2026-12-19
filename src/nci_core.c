@@ -73,6 +73,7 @@ typedef struct nci_core_send_data {
 enum nci_core_events {
     EVENT_LAST_STATE,
     EVENT_NEXT_STATE,
+    EVENT_BUSY,
     EVENT_INTF_ACTIVATED,
     EVENT_INITIALIZED,
     EVENT_PREDISCOVER,
@@ -105,6 +106,7 @@ G_DEFINE_TYPE(NciCoreObject, nci_core_object, G_TYPE_OBJECT)
 typedef enum nci_core_signal {
     SIGNAL_CURRENT_STATE,
     SIGNAL_NEXT_STATE,
+    SIGNAL_BUSY,
     SIGNAL_INTF_ACTIVATED,
     SIGNAL_DATA_PACKET,
     SIGNAL_PARAM_CHANGED,
@@ -115,6 +117,7 @@ typedef enum nci_core_signal {
 
 #define SIGNAL_CURRENT_STATE_NAME   "nci-core-current-state"
 #define SIGNAL_NEXT_STATE_NAME      "nci-core-next-state"
+#define SIGNAL_BUSY_NAME            "nci-core-busy"
 #define SIGNAL_INTF_ACTIVATED_NAME  "nci-core-intf-activated"
 #define SIGNAL_DATA_PACKET_NAME     "nci-core-data-packet"
 #define SIGNAL_PARAM_CHANGED_NAME   "nci-core-param-changed"
@@ -277,6 +280,26 @@ nci_core_next_state_changed(
 
     self->core.next_state = sm->next_state->state;
     g_signal_emit(self, nci_core_signals[SIGNAL_NEXT_STATE], 0);
+}
+
+static
+void
+nci_core_busy_changed(
+    NciSm* sm,
+    void* user_data)
+{
+    NciCoreObject* self = THIS(user_data);
+    gboolean busy = nci_sm_busy(sm);
+
+    /*
+     * NciSm may queue these events in the process of updating its internal
+     * state and end up emitting the signal even though the busy state hasn't
+     * changed in the end. Do the final check here.
+     */
+    if (self->core.busy != busy) {
+        self->core.busy = busy;
+        g_signal_emit(self, nci_core_signals[SIGNAL_BUSY], 0);
+    }
 }
 
 static
@@ -797,6 +820,8 @@ nci_core_new(
             nci_core_last_state_changed, self);
         self->event_ids[EVENT_NEXT_STATE] = nci_sm_add_next_state_handler(sm,
             nci_core_next_state_changed, self);
+        self->event_ids[EVENT_BUSY] = nci_sm_add_busy_handler(sm,
+            nci_core_busy_changed, self);
         self->event_ids[EVENT_INTF_ACTIVATED] =
             nci_sm_add_intf_activated_handler(sm,
                 nci_core_intf_activated, self);
@@ -1059,6 +1084,17 @@ nci_core_add_next_state_changed_handler(
 }
 
 gulong
+nci_core_add_busy_changed_handler(
+    NciCore* core,
+    NciCoreFunc func,
+    void* user_data) /* Since 1.2.1 */
+{
+    return nci_core_add_signal_handler(core, SIGNAL_BUSY, 0,
+        G_CALLBACK(nci_core_closure_cb),
+        G_CALLBACK(func), user_data);
+}
+
+gulong
 nci_core_add_intf_activated_handler(
     NciCore* core,
     NciCoreIntfActivationFunc func,
@@ -1200,6 +1236,9 @@ nci_core_object_class_init(
             G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
     nci_core_signals[SIGNAL_NEXT_STATE] =
         g_signal_new(SIGNAL_NEXT_STATE_NAME, type,
+            G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+    nci_core_signals[SIGNAL_BUSY] =
+        g_signal_new(SIGNAL_BUSY_NAME, type,
             G_SIGNAL_RUN_FIRST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
     nci_core_signals[SIGNAL_INTF_ACTIVATED] =
         g_signal_new(SIGNAL_INTF_ACTIVATED_NAME, type,

@@ -46,14 +46,16 @@
 G_BEGIN_DECLS
 
 /*
- * If current_state != next_state, the state machine is transitioning
- * from one state to another. That may take a while.
+ * If busy is TRUE, the state machine is transitioning from one state
+ * to another. That may take a while.
  */
 
 typedef struct nci_core {
     NCI_STATE current_state;
     NCI_STATE next_state;
     guint cmd_timeout;
+    /* Since 1.2.1 */
+    gboolean busy;
 } NciCore;
 
 /* NCI parameters */
@@ -203,6 +205,12 @@ nci_core_add_next_state_changed_handler(
     NciCore* nci,
     NciCoreFunc func,
     void* user_data);
+
+gulong
+nci_core_add_busy_changed_handler(
+    NciCore* nci,
+    NciCoreFunc func,
+    void* user_data); /* Since 1.2.1 */
 
 gulong
 nci_core_add_intf_activated_handler(
